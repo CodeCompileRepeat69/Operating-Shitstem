@@ -1,0 +1,38 @@
+
+cons.c,56
+Object cons(4,42
+Object car(11,190
+Object cdr(15,256
+
+exception.c,63
+ReadException *_make_read_exception(_make_read_exception5,67
+
+main.c,228
+ReadPool   readPool 12,207
+ReadTable  readTable 13,234
+jmp_buf    exception_jump;14,262
+int        exception;15,289
+String     nil_name 16,311
+ReadStatus readStatus 17,384
+void*      exceptionData 18,413
+int main(20,447
+
+print.c,17
+void print(4,41
+
+read.c,300
+char *symbol_chars symbol_chars11,188
+char *symbol_stop symbol_stop12,271
+int readchar(14,304
+Object readSpace(26,554
+Object readSymbol(38,756
+  Object *items;items60,1256
+  int     count;61,1273
+  int     capacity;62,1290
+} Objects;63,1310
+Object readCons(83,1767
+Object read(103,2123
+
+symbol.c,46
+Object intern(6,89
+String symbolName(19,563

@@ -1,0 +1,13 @@
+/* The bootloader will look at this image and start execution at the symbol
+   designated as the entry point. */
+ENTRY(loader)
+
+SECTIONS {
+    . = 0x00100000;
+
+    .multiboot ALIGN(4)		: { *(.multiboot)     }
+    .text      ALIGN(0x1000)	: { *(.text*)         }
+    .rodata    ALIGN(0x1000)	: { *(.rodata*)       }
+    .data      ALIGN(0x1000)	: { *(.data)          }
+    .bss       ALIGN(0x1000)    : { *(COMMOM) *(.bss) }
+}
