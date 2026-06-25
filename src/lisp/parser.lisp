@@ -6,18 +6,21 @@
 |#
 
 (defpackage compiler/parse
-  (:use :cl)
+  (:use :cl :utils)
   (:shadowing-import-from #:cl-user #:declaration)
   (:export #:declare-parse        #:prog-parse
-           #:lambda-parse
+           #:lambda-parse         #:var
            #:parse                #:return-parse
            #:cond-parse           #:invalid-declaration
            #:expression           #:plain-symbol
-           #:jumptag              #:call
+           #:tag                  #:call
            #:unknown-special-form #:declaration
            #:type-declaration     #:ignore-declaration
            #:inline-declaration   #:noinline-declaration
-           #:values-declaration   #:return-list-declaration))
+           #:values-declaration   #:return-list-declaration
+           #:instructions-of      #:go-parse
+           #:name-of              #:tag-of
+           #:clauses-of))
 
 (in-package :compiler/parse)
 
@@ -51,10 +54,11 @@
    (initialization :type t                :initarg :initialization :accessor initialization-of)))
 
 (defclass fun ()
-  ((name         :type symbol :initarg :name         :accessor name-of)
-   (deduced-type :type list   :initarg :deduced-type :accessor deduced-type-of)))
+  ((name         :type symbol  :initarg :name         :accessor name-of)
+   (macrop       :type boolean :initarg :macrop       :accessor macrop-of)
+   (deduced-type :type list    :initarg :deduced-type :accessor deduced-type-of)))
 
-(defclass tag () ((name :type symbol :initarg :name :accessor name-of))) 
+(defclass tag () ((name :type symbol :initarg :name :accessor name-of)))
 
 (defclass fwd-bind () ())
 
@@ -90,7 +94,7 @@
        (error (format nil "MULTIPLE DEFINITIONS OF ~A INTO ~A WHERE IN SCOPE ~A~%"
                       what where scope))))))
 
-(defun add-var (scope variable)  
+(defun add-var (scope variable)
   (add-to-scope scope variable #'vars-of))
 
 (defun add-fun (scope function)
@@ -103,19 +107,12 @@
 (defclass literal-number (literal) ((n   :type number :initarg :n   :accessor n-of)))
 (defclass literal-string (literal) ((str :type string :initarg :str :accessor str-of)))
 
-(deftype list-of (x)
-  (let ((pred (gensym)))
-    (setf (symbol-function pred) 
-          #'(lambda (seq)
-              (every #'(lambda (y) (typep y x)) seq)))
-    `(and list (satisfies ,pred))))
-
 (defclass default-lambda-list ()
   ((args     :type (list-of var) :initarg :args     :accessor args-of     :initform nil)
    (optional :type (list-of var) :initarg :optional :accessor optional-of :initform nil)
    (key      :type (list-of var) :initarg :key      :accessor key-of      :initform nil)
    (keyp     :type (list-of var) :initarg :keyp     :accessor keyp-of     :initform nil)
-   (aux      :type (list-of var) :initarg :aux      :accessor aux-of      :initform nil)   
+   (aux      :type (list-of var) :initarg :aux      :accessor aux-of      :initform nil)
    (rest     :type (or var null) :initarg :rest     :accessor rest-of     :initform nil)
    (otherp   :type boolean       :initarg :otherp   :accessor otherp-of   :initform nil)))
 
@@ -130,7 +127,7 @@
     ((name           :type symbol :initarg :name           :accessor name-of)
      (lambda-list    :type list   :initarg :lambda-list    :accessor lambda-list-of)
      (lambda-literal :type list   :initarg :lambda-literal :accessor lambda-literal-of)
-     (body           :type list   :initarg :body           :accessor body-of)     
+     (body           :type list   :initarg :body           :accessor body-of)
      (scope          :type scope  :initarg :scope          :accessor scope-of))))
 
 (register-keyword-lookup prog
@@ -163,21 +160,23 @@
     ((form :type (or cons symbol) :initarg :form :accessor form-of))
     (:documentation "Represents the special form QUOTE")))
 
+(defclass go-parse ()
+  ((tag :type tag :initarg :tag :accessor tag-of)))
 
 (defclass expression ()
   ()
   (:documentation "Represents a generic lisp expression"))
 
 (defclass call (expression)
-  ((what :type plain-symbol :initarg :what :accessor whatof)
-   (args :type cons         :initarg :args :accessor args-of))
+  ((what :type fun  :initarg :what :accessor whatof)
+   (args :type cons :initarg :args :accessor args-of))
   (:documentation "Represents a generic lisp expression that is a call"))
 
 (defun parse (form)
   "External interface that parses the (:VAR FORM)"
   (if (consp form)
       (if (lookup-keyword (car form))
-          (parse-form (lookup-keyword (car form)) form)          
+          (parse-form (lookup-keyword (car form)) form)
           (parse-form form form))
     (parse-form form form)))
 
@@ -186,7 +185,7 @@
 
 (defgeneric parse-form (what form))
 
-(defun parse-lambda-list (varlist &aux normals optionals rest key allow-other-keys aux current keyp)    
+(defun parse-lambda-list (varlist &aux normals optionals rest key allow-other-keys aux current keyp)
   (labels
       ((optionalp (x) (or (and (consp x) (symbolp (car x))) (symbolp x)))
        (keyp    (x) (or (symbolp x)
@@ -204,7 +203,7 @@
                                (or (null (cadr x))  (cadr x))
                                (or (null (caddr x)) (symbolp (caddr x))))
                           (make-instance 'compiler/parse::var :name (caddr x))))
-       (key->var (x) 
+       (key->var (x)
          (etypecase x
            (symbol (make-instance 'var :name x))
            (cons (typecase (car x)
@@ -222,8 +221,7 @@
                      (&rest     (push var rest     ))
                      (&key      (push var key      ))
                      (&aux      (push var aux      ))
-                     (otherwise (push var normals  ) (print normals))))))
-    (print normals)
+                     (otherwise (push var normals  ))))))
     (assert (every #'symbolp   normals)   (normals)   "normals")
     (assert (every #'optionalp optionals) (optionals) "optionals")
     (assert (every #'keyp      key)       (key)       "keys")
@@ -244,10 +242,13 @@
 
 (defmethod parse-form ((what (eql 'cond-parse)) form)
   (let (clauses)
-    (dolist (v (cadr form))
+    (dolist (v (cdr form))
       (if (and (consp v) (< 1 (length v)))
           (setf clauses (append clauses (list v)))
           (error "invalid cond clause")))
+    (dolist (clause clauses)
+      (setf (car  clause)  (parse (car clause))
+            (cadr clause)  (parse (cadr clause))))
     (make-instance 'cond-parse :clauses clauses)))
 
 (defun lambda-list->-scope (lambda-list)
@@ -269,7 +270,7 @@
       (make-instance 'lambda-parse
                      :lambda-list lambda-list
                      :body (mapcar #'parse forms)
-                     :lambda-literal varlist                     
+                     :lambda-literal varlist
                      :scope scope))))
 
 (defmethod parse-form ((what t) form)
@@ -309,7 +310,7 @@
     (add-fun top-level-scope (make-instance 'fun :name name))
     (make-instance 'defun-parse
                    :name           name
-                   :lambda-list    (parse-lambda-list arglist)                   
+                   :lambda-list    (parse-lambda-list arglist)
                    :lambda-literal arglist
                    :body           (mapcar #'parse body)
                    :scope scope)
@@ -335,7 +336,7 @@
     (declare (ignore tag))
     (make-instance 'return-parse :expr expr)))
 
-(defmethod parse-form ((what (eql 'prog-parse)) form)  
+(defmethod parse-form ((what (eql 'prog-parse)) form)
   (let* ((scope (make-instance 'scope))
          (*current-scope* scope)
          (body nil))
@@ -348,13 +349,15 @@
     (setf body (mapcar (lambda (x)
                          (if (symbolp x)
                              (parse-form 'jumptag x)
-                             (parse x)))
+                             (if (eq (car x) 'go)
+                                 (make-instance 'go-parse
+                                                :tag (make-instance 'fwd-tag :name (cadr x)))
+                                 (parse x))))
                        (cddr form)))
-    (print body)
     (make-instance 'prog-parse
                    :scope scope
                    :instructions body
-                   :initlist (cadr form))))    
+                   :initlist (cadr form))))
 
 (defclass declaration-class () ())
 
